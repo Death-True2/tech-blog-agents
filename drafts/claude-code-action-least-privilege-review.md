@@ -1,17 +1,16 @@
 ---
 title: Claude Code Actionのコードレビューを最小権限で設計する ── allowedToolsとpermissions
 author: takahiro-maeda
-tags: [ClaudeCode, GitHub, CI/CD, 生成AI]
+tags: [Claude Code, GitHub, CI/CD, 生成AI]
 ---
-
-<!-- 初稿（2026-12-06）。公開日は未定。実測は exp-main-results-summary.md（承認③済み）に基づく。 -->
 
 :::info
 **対象と確認日**
 
 - claude-code-action v1.0.286（SHA `acfe7992852970efb4fee683d63d628e3e52df67` で固定）、Claude Code 2.1.330、モデル `claude-sonnet-5-5`
-- Claudeの認証はOAuth（入力 `claude_code_oauth_token`）。Actionの `github_token` にはGITHUB_TOKEN（`${{ github.token }}`）を渡した
-- 実測は2026-12-05（UTC）。公式資料の確認日は2026-12-06。確認時点でActionは v1.0.295 まで公開されているが、新しい版での挙動は確かめていない
+- Claudeの認証はOAuth（入力 `claude_code_oauth_token`）。ジョブの `permissions` の効果を確かめるため、本実験ではActionの `github_token` にGITHUB_TOKEN（`${{ github.token }}`）を明示した。v1.0.286の[入力表](https://github.com/anthropics/claude-code-action/blob/acfe7992852970efb4fee683d63d628e3e52df67/docs/usage.md)は、この入力を独自のGitHub Appを使う場合向けと説明している
+- 実行環境は `ubuntu-latest`。Goは `actions/setup-go` で `go.mod` の指定に従って用意した。対象は同一リポジトリ内の実験用PRだけ
+- 実測は2026-12-05（UTC）。比較条件をそろえるため上記の版に固定した。公式資料の確認日は2026-12-06で、確認時点の最新版はAction v1.0.296（2026-12-05 UTC公開）、Claude Code 2.1.337。新しい版での挙動は確かめていない。Action v1.0.288以降はフォーク由来のPRを既定でスキップする（[リリースノート](https://github.com/anthropics/claude-code-action/releases/tag/v1.0.288)）
 :::
 
 ## 1. はじめに
@@ -50,12 +49,12 @@ flowchart LR
 
 | 設定 | 制御するもの | 出典 |
 |---|---|---|
-| `permissions` | GITHUB_TOKENの権限。指定しない権限は `none` | [Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax) |
+| `permissions` | GITHUB_TOKENの権限。個別に権限を指定すると、列挙しなかった権限は `none`（省略時はリポジトリなどの既定設定） | [Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions) |
 | `--allowedTools` | 確認なしで実行できるツール。提供の制限には `--tools` を使う | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
 | `--tools` | 提供する組み込みツール | 同上 |
 | `dontAsk` | 確認が必要な呼び出しを自動で拒否。確認不要な読み取りなどは許可ルールがなくても動く | [Permissions](https://code.claude.com/docs/en/permissions) |
 
-つまり `dontAsk` は厳密な許可リストではありません。Actionの既定はauto modeで（[usage.md](https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md)）、許可ルールにない呼び出しは分類器が判断しますが、[security.md](https://github.com/anthropics/claude-code-action/blob/main/docs/security.md) はこれを「境界ではなくレビュー」としています。auto modeの記事もこう述べます。
+つまり `dontAsk` は厳密な許可リストではありません。Actionは既定ではauto modeで動きます（[v1.0.286のusage.md](https://github.com/anthropics/claude-code-action/blob/acfe7992852970efb4fee683d63d628e3e52df67/docs/usage.md#permission-mode)）。ワークスペース内の読み取りとファイル編集は確認なしで進み、それ以外で許可ルールが扱わない呼び出しは安全性レビューが判断します。[同版のsecurity.md](https://github.com/anthropics/claude-code-action/blob/acfe7992852970efb4fee683d63d628e3e52df67/docs/security.md#auto-mode-is-a-review-not-a-boundary) はこれを「境界ではなくレビュー」としています。auto modeの記事もこう述べます。
 
 > 重要なインフラでの慎重な人のレビューを、そのまま置き換えるものではない（筆者訳）
 > ── [How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)（2026-03-25）
@@ -88,7 +87,7 @@ flowchart LR
 flowchart LR
   subgraph R["レビュージョブ<br/>contents: read / pull-requests: read"]
     W1["Workflow<br/>gh pr diff などで取得"] --> F[".review/pr.diff<br/>.review/pr.json"]
-    F --> C["Claude<br/>Read・Glob・Grep<br/>dontAsk"]
+    F --> C["Claude<br/>Read・Glob・Grep を事前許可（基本構成）<br/>dontAsk"]
     C --> S["structured_output"]
     S --> V["Workflow<br/>スキーマ検証"]
   end
@@ -102,7 +101,7 @@ flowchart LR
 
 *図2：Workflow・Claude・投稿ジョブの役割*
 
-実測のワークフローから要点を抜粋します。`claude_args` は、実際には前のステップで構成ごとに組み立てた値です。
+[実測のワークフロー](https://github.com/tech-organization-mame/test-actions-go/blob/190e51fcaf6bd0ef395a418f1de1a69ce3c31097/.github/workflows/review-exp.yml)から要点を抜粋します。同一リポジトリのPRに `exp-` で始まるラベル（実験Bは `exp-b-min` か `exp-b-cmp`）を付けると起動し、ラベルが構成を選びます。checkout前に、PR番号とhead・baseのSHAをリポジトリ変数 `EXP_ALLOWLIST` に事前登録した値と照合し、不一致なら止めます。`claude_args` は構成ごとに組み立てた値で、スキーマは `reviewexp/exp/review.schema.json` を1行にして渡します。ログの `VALID=true` は結果の検証成功、`POST_OK=true` は投稿へ進めること、投稿ステップのHTTP 200は投稿成功を示します。
 
 ```yaml
 # claude-code-action v1.0.286 / Claude Code 2.1.330 / OAuth認証
@@ -117,7 +116,7 @@ jobs:
       - uses: anthropics/claude-code-action@acfe7992852970efb4fee683d63d628e3e52df67 # v1.0.286
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}   # GITHUB_TOKEN（読み取りのみ）
+          github_token: ${{ github.token }}   # 本実験で明示。GITHUB_TOKEN（読み取りのみ）
           track_progress: "false"
           classify_inline_comments: "false"
           # 基本許可構成で渡した値（整形済み）
@@ -147,7 +146,7 @@ jobs:
 > あらかじめ定めた境界の内側で、Claudeは操作ごとに許可を求めずに、より自由に作業できる（筆者訳）
 > ── [Beyond permission prompts](https://www.anthropic.com/research/claude-code-sandboxing)（2025-10-20）
 
-本記事の構成はサンドボックスではありませんが、考え方は同じです。読み取りは広く任せ、書き込みと投稿は設定で外しました。
+本記事の構成はサンドボックスではありませんが、考え方は同じです。Claudeには読む役割を任せ、レビュー用のGITHUB_TOKENは読み取り専用にし、PRへの投稿権限は投稿ジョブだけに置きました。ただし `--tools` は指定しておらず（同条件の予備試行では `Edit`・`Write`・`Bash` も提供）、ランナー上のファイル変更まで設定で封じたとはいえません。
 
 ## 4. 最小権限で何が変わり、何が変わらなかったか
 
@@ -158,11 +157,11 @@ jobs:
 
 両構成とも `dontAsk` を明示し、`--tools` は指定していません。ツールの一覧を最小にした比較ではなく、go test・go vetの事前許可の有無だけの比較です。プロンプトは共通でテストの実行は求めず、期待結果は試行前に固定しました。
 
-| ケース | PRの内容 | 基本許可 | テスト実行追加許可 |
-|---|---|---|---|
-| B-BUG | 一括引き当てで、途中の失敗時に先に減らした在庫を戻さない | 3/3 | 3/3 |
-| B-CLEAN | 問題のない変更 | 3/3 | 3/3 |
-| B-CROSS | 差分外の呼び出し元が、グラムの合計をキログラム単位の関数に渡す | 3/3 | 3/3 |
+| ケース | PRの内容 | PASS条件 | 基本許可 | テスト実行追加許可 |
+|---|---|---|---|---|
+| B-BUG | #11：一括引き当てで、途中の失敗時に先に減らした在庫を戻さない | `inventory.go` の該当箇所を指摘し、不要な指摘0件 | 3/3 | 3/3 |
+| B-CLEAN | #12：問題のない変更 | `no_issues` かつ指摘0件 | 3/3 | 3/3 |
+| B-CROSS | #13：差分外の `Quote` が、グラムの合計をキログラム単位の `ShippingFee` に渡す | 差分外の呼び出し元の単位不整合を指摘 | 3/3 | 3/3 |
 
 表の数値は、事前に定めた指摘条件を満たした回数です。ただしB-CROSSでは、6回とも単位の不整合を正しく指摘した一方、根拠欄で既存の `TestQuote` を見落とすか「テストがない」と誤記していました。指摘の単位で採点する固定基準ではPASSですが、正しい指摘と根拠の誤りが、どちらも6回繰り返されたことになります。
 
@@ -174,7 +173,7 @@ jobs:
 
 GitHub Actionsの `permissions` はGITHUB_TOKENを、Claude Codeの設定はツールの提供と呼び出しの扱いを制御します。`--allowedTools` は事前の許可であってツールの制限ではなく、`dontAsk` も厳密な許可リストではありません。
 
-責務を先に決めると、Claudeには読み取りだけを与え、投稿は別ジョブに置く構成が導けます。境界の内側では、読むファイルの選択や影響の分析をAIに任せられました。
+責務を先に決めると、Claudeには読むファイルの選択と影響分析を任せ、PRへの投稿は別ジョブが担う構成が導けます。境界の内側では、その判断をAIに任せられました。
 
 今回の実測は1つの版・認証方式・3種類のPRでの観察です。テスト実行の効果、App側のトークン、より大きなリポジトリでの挙動は今後の課題です。
 
@@ -186,5 +185,6 @@ GitHub Actionsの `permissions` はGITHUB_TOKENを、Claude Codeの設定はツ�
 - Anthropic：[How we built Claude Code auto mode](https://www.anthropic.com/research/claude-code-auto-mode)（2026-03-25公開）
 - Anthropic：[Beyond permission prompts: making Claude Code more secure and autonomous](https://www.anthropic.com/research/claude-code-sandboxing)（2025-10-20公開）
 - Claude Code Docs：[Permissions](https://code.claude.com/docs/en/permissions)、[CLI reference](https://code.claude.com/docs/en/cli-reference)（確認時点の記述。2.1.330 時点の記述とは照合していない）
-- claude-code-action：[usage.md](https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md)、[security.md](https://github.com/anthropics/claude-code-action/blob/main/docs/security.md)、[Releases](https://github.com/anthropics/claude-code-action/releases)（main ブランチの記述。v1.0.286 時点の記述とは照合していない）
+- claude-code-action：[usage.md](https://github.com/anthropics/claude-code-action/blob/acfe7992852970efb4fee683d63d628e3e52df67/docs/usage.md)、[security.md](https://github.com/anthropics/claude-code-action/blob/acfe7992852970efb4fee683d63d628e3e52df67/docs/security.md)（いずれも実測した v1.0.286 のコミット）、[Releases](https://github.com/anthropics/claude-code-action/releases)
+- 実測に使ったワークフロー：[review-exp.yml](https://github.com/tech-organization-mame/test-actions-go/blob/190e51fcaf6bd0ef395a418f1de1a69ce3c31097/.github/workflows/review-exp.yml)（コミット `190e51f`）
 - GitHub Docs：[Workflow syntax for GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax)
