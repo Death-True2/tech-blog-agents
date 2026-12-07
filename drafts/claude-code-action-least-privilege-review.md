@@ -49,7 +49,7 @@ flowchart LR
 
 | 設定 | 制御するもの | 出典 |
 |---|---|---|
-| `permissions` | GITHUB_TOKENの権限。個別に権限を指定すると、列挙しなかった権限は `none`（省略時はリポジトリなどの既定設定） | [Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions) |
+| `permissions` | GITHUB_TOKENの権限。個別に権限を指定すると、列挙しなかった権限は `none`（ジョブ側で省略するとワークフロー全体の設定を引き継ぐ。両方で省略するとリポジトリなどの既定設定が出発点） | [Workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions) |
 | `--allowedTools` | 確認なしで実行できるツール。提供の制限には `--tools` を使う | [CLI reference](https://code.claude.com/docs/en/cli-reference) |
 | `--tools` | 提供する組み込みツール | 同上 |
 | `dontAsk` | 確認が必要な呼び出しを自動で拒否。確認不要な読み取りなどは許可ルールがなくても動く | [Permissions](https://code.claude.com/docs/en/permissions) |
@@ -64,7 +64,7 @@ flowchart LR
 | 試行 | 条件 | 観察 |
 |---|---|---|
 | A-ALLOW-ON | `Bash(go test *)` を事前許可、dontAsk | 実行された |
-| A-ALLOW-OFF | 事前許可なし、dontAsk | 拒否（Bashは提供） |
+| A-ALLOW-OFF | `go test` の事前許可なし、dontAsk | 拒否（Bashは提供） |
 | A-MODE-DONTASK | dontAsk、go build | 拒否 |
 | A-MODE-DEFAULT | default（非対話）、go build | 拒否 |
 | A-MODE-AUTO | auto、go build | 実行され、拒否の記録なし（観察のみ、INCONCLUSIVE） |
@@ -101,7 +101,7 @@ flowchart LR
 
 *図2：Workflow・Claude・投稿ジョブの役割*
 
-[実測のワークフロー](https://github.com/tech-organization-mame/test-actions-go/blob/190e51fcaf6bd0ef395a418f1de1a69ce3c31097/.github/workflows/review-exp.yml)から要点を抜粋します。同一リポジトリのPRに `exp-` で始まるラベル（実験Bは `exp-b-min` か `exp-b-cmp`）を付けると起動し、ラベルが構成を選びます。checkout前に、PR番号とhead・baseのSHAをリポジトリ変数 `EXP_ALLOWLIST` に事前登録した値と照合し、不一致なら止めます。`claude_args` は構成ごとに組み立てた値で、スキーマは `reviewexp/exp/review.schema.json` を1行にして渡します。ログの `VALID=true` は結果の検証成功、`POST_OK=true` は投稿へ進めること、投稿ステップのHTTP 200は投稿成功を示します。
+[実測のワークフロー](https://github.com/tech-organization-mame/test-actions-go/blob/190e51fcaf6bd0ef395a418f1de1a69ce3c31097/.github/workflows/review-exp.yml)から要点を抜粋します。同一リポジトリのPRに `exp-` で始まるラベル（実験Bは `exp-b-min` か `exp-b-cmp`）を付けると起動し、ラベルが構成を選びます。PRの変更はワークフロー定義にも反映されるため、実験ではラベルを付ける前に、ワークフローの外でPRのhead SHAと変更ファイル一覧を事前に固定した値と照合しました。そのうえでcheckout前に、PR番号とhead・baseのSHAをリポジトリ変数 `EXP_ALLOWLIST` に事前登録した値と照合し、不一致なら止めます。`claude_args` は構成ごとに組み立てた値で、スキーマは `reviewexp/exp/review.schema.json` を1行にして渡します。ログの `VALID=true` は結果の検証成功、`POST_OK=true` は投稿へ進めること、投稿ステップのHTTP 200は投稿成功を示します。
 
 ```yaml
 # claude-code-action v1.0.286 / Claude Code 2.1.330 / OAuth認証
